@@ -2,7 +2,6 @@ package pager
 
 import (
 	"encoding/binary"
-	"fmt"
 	"sync"
 
 	"github.com/oryankibandi/baobab/pkg/helpers"
@@ -50,7 +49,6 @@ func (p *Page) UpdateRightPtr(pageId int32) error {
 func (p *Page) MarkAsDead() error {
 	p.rmu.Lock()
 	defer p.rmu.Unlock()
-	fmt.Printf("(MarkAsDead) PID -> %d\n", binary.LittleEndian.Uint32((p.pgeData[1:5])))
 	helpers.SetFlag(&p.pgeData[0], []int{Dead, Dirty})
 
 	return nil
@@ -77,9 +75,7 @@ func (p *Page) IsMarkedDirty() bool {
 
 // Check if page is marked for deletion
 func (p *Page) IsDeleted() bool {
-	fmt.Println("(IsDeleted) Acquiring page latch...")
 	p.rmu.Lock()
-	fmt.Println("(IsDeleted) Acquired page latch...")
 	defer p.rmu.Unlock()
 
 	d := helpers.BitIsSet(&p.pgeData[0], Dead)

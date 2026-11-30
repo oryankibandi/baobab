@@ -2,7 +2,6 @@ package bptree
 
 import (
 	"fmt"
-	"log"
 )
 
 // BTStack stores the path used to traverse the BTree so that incase of splits
@@ -38,8 +37,6 @@ func (bt *BTStack) Add(n *TraversePath) (bool, error) {
 
 	bt.maxId++
 	bt.Count++
-
-	log.Println("Added Item.")
 
 	return true, nil
 }

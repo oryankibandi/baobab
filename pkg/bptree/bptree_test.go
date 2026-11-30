@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/oryankibandi/baobab/pkg/buffermanager"
 	"github.com/oryankibandi/baobab/pkg/diskmanager"
@@ -450,6 +451,266 @@ func TestFindKeyIndexLeafNode(t *testing.T) {
 		if int(retrievedIdx) != int(test.expectedIdx) {
 			t.Fatalf("(%s) Expected index %d but got %d", test.name, test.expectedIdx, retrievedIdx)
 		}
+	}
+}
+
+func TestFindKeyRange(t *testing.T) {
+	// +--------+-----------------+-----------+--------+
+	// |  name  |       age       |  country  |  code  |
+	// +--------+-----------------+-----------+--------+
+	// |  Ben   |  thirty four    |  KENYA    |   KE   |
+	// +--------+-----------------+-----------+--------+
+	tests := []struct {
+		name        string
+		keys        [][]byte
+		vals        [][]byte
+		expectedIdx int32
+		searchKey   []byte
+	}{
+		{
+			name: "search missing key in single key node",
+			keys: [][]byte{
+				[]byte("age"),
+			},
+			vals: [][]byte{
+				[]byte("v1"),
+			},
+			searchKey:   []byte("account"),
+			expectedIdx: 0,
+		},
+		{
+			name:        "search key in middle of three-key node",
+			keys:        [][]byte{[]byte("age"), []byte("country"), []byte("name")},
+			vals:        [][]byte{[]byte("v1"), []byte("v2"), []byte("v3")},
+			searchKey:   []byte("country"),
+			expectedIdx: 1,
+		},
+		{
+			name:        "search key in single-key node",
+			keys:        [][]byte{[]byte("country")},
+			vals:        [][]byte{[]byte("v1")},
+			searchKey:   []byte("country"),
+			expectedIdx: 0,
+		},
+		{
+			name:        "search only key in single-key node",
+			keys:        [][]byte{[]byte("code")},
+			vals:        [][]byte{[]byte("v1")},
+			searchKey:   []byte("code"),
+			expectedIdx: 0,
+		},
+		{
+			name:        "search last key in two-key node",
+			keys:        [][]byte{[]byte("age"), []byte("country")},
+			vals:        [][]byte{[]byte("v1"), []byte("v2")},
+			searchKey:   []byte("country"),
+			expectedIdx: 1,
+		},
+		{
+			name:        "search first key in two-key node",
+			keys:        [][]byte{[]byte("age"), []byte("country")},
+			vals:        [][]byte{[]byte("v1"), []byte("v2")},
+			searchKey:   []byte("age"),
+			expectedIdx: 0,
+		},
+		{
+			name:        "search second key in two-key node",
+			keys:        [][]byte{[]byte("age"), []byte("country")},
+			vals:        [][]byte{[]byte("v1"), []byte("v2")},
+			searchKey:   []byte("country"),
+			expectedIdx: 1,
+		},
+		{
+			name: "search last key in large node",
+			keys: [][]byte{
+				[]byte("age"),
+				[]byte("city"),
+				[]byte("code"),
+				[]byte("country"),
+				[]byte("email"),
+				[]byte("gender"),
+				[]byte("name"),
+				[]byte("phone"),
+				[]byte("state"),
+			},
+			vals: [][]byte{
+				[]byte("v1"),
+				[]byte("v2"),
+				[]byte("v3"),
+				[]byte("v4"),
+				[]byte("v5"),
+				[]byte("v6"),
+				[]byte("v7"),
+				[]byte("v8"),
+				[]byte("v9"),
+			},
+			searchKey:   []byte("state"),
+			expectedIdx: 8,
+		},
+		{
+			name: "search non-existent key in large node",
+			keys: [][]byte{
+				[]byte("age"),
+				[]byte("city"),
+				[]byte("code"),
+				[]byte("country"),
+				[]byte("email"),
+				[]byte("gender"),
+				[]byte("name"),
+				[]byte("phone"),
+				[]byte("state"),
+			},
+			vals: [][]byte{
+				[]byte("v1"),
+				[]byte("v2"),
+				[]byte("v3"),
+				[]byte("v4"),
+				[]byte("v5"),
+				[]byte("v6"),
+				[]byte("v7"),
+				[]byte("v8"),
+				[]byte("v9"),
+			},
+			searchKey:   []byte("entry"),
+			expectedIdx: 5,
+		},
+		{
+			name: "search smallest lexicographically ordered key in large node",
+			keys: [][]byte{
+				[]byte("age"),
+				[]byte("city"),
+				[]byte("code"),
+				[]byte("country"),
+				[]byte("email"),
+				[]byte("gender"),
+				[]byte("name"),
+				[]byte("phone"),
+				[]byte("state"),
+			},
+			vals: [][]byte{
+				[]byte("v1"),
+				[]byte("v2"),
+				[]byte("v3"),
+				[]byte("v4"),
+				[]byte("v5"),
+				[]byte("v6"),
+				[]byte("v7"),
+				[]byte("v8"),
+				[]byte("v9"),
+			},
+			searchKey:   []byte(nil),
+			expectedIdx: 0,
+		},
+		{
+			name:        "search last key in three-key node",
+			keys:        [][]byte{[]byte("age"), []byte("country"), []byte("nationality")},
+			vals:        [][]byte{[]byte("v1"), []byte("v2"), []byte("v3")},
+			searchKey:   []byte("nationality"),
+			expectedIdx: 2,
+		},
+		{
+			name:        "search middle key exact match",
+			keys:        [][]byte{[]byte("age"), []byte("country"), []byte("nationality")},
+			vals:        [][]byte{[]byte("v1"), []byte("v2"), []byte("v3")},
+			searchKey:   []byte("country"),
+			expectedIdx: 1,
+		},
+		{
+			name:        "search empty node",
+			keys:        [][]byte{},
+			vals:        [][]byte{},
+			searchKey:   []byte("country"),
+			expectedIdx: -1,
+		},
+		{
+			name:        "search shared prefix key",
+			keys:        [][]byte{[]byte("car"), []byte("cat"), []byte("code")},
+			vals:        [][]byte{[]byte("v1"), []byte("v2"), []byte("v3")},
+			searchKey:   []byte("cat"),
+			expectedIdx: 1,
+		},
+		{
+			name: "search non-ASCII key",
+			keys: [][]byte{
+				{0x80},
+				{0x80, 0x01},
+				{0x81},
+				{0xFF},
+			},
+			vals: [][]byte{
+				[]byte("v1"),
+				[]byte("v2"),
+				[]byte("v3"),
+				[]byte("v4"),
+			},
+			searchKey:   []byte{0x81},
+			expectedIdx: 2,
+		},
+		{
+			name: "search missing key between existing keys",
+			keys: [][]byte{
+				[]byte("age"),
+				[]byte("country"),
+				[]byte("name"),
+			},
+			vals: [][]byte{
+				[]byte("v1"),
+				[]byte("v2"),
+				[]byte("v3"),
+			},
+			searchKey:   []byte("office"),
+			expectedIdx: 2,
+		},
+		{
+			name: "search missing key before first key",
+			keys: [][]byte{
+				[]byte("age"),
+				[]byte("country"),
+				[]byte("name"),
+			},
+			vals: [][]byte{
+				[]byte("v1"),
+				[]byte("v2"),
+				[]byte("v3"),
+			},
+			searchKey:   []byte("account"),
+			expectedIdx: 0,
+		},
+		{
+			name: "search missing key after last key",
+			keys: [][]byte{
+				[]byte("age"),
+				[]byte("country"),
+				[]byte("name"),
+			},
+			vals: [][]byte{
+				[]byte("v1"),
+				[]byte("v2"),
+				[]byte("v3"),
+			},
+			searchKey:   []byte("zipcode"),
+			expectedIdx: 2,
+		},
+	}
+
+	for _, test := range tests {
+		leafNode := createTestLeafNode(25, test.keys, test.vals)
+		if leafNode == nil {
+
+			t.Fatalf("(%s) No leaf node created", test.name)
+		}
+
+		retrievedIdx, err := findKeyRangeIndex(&leafNode, test.searchKey, 0, uint32(len(test.keys)-1))
+		if err != nil {
+			t.Fatalf("(%s) Could not find index: %v", test.name, err.Error())
+		}
+
+		if int(retrievedIdx) != int(test.expectedIdx) {
+			helpers.PrintTestErrorMsg(fmt.Sprintf("(%s) Expected index %d but got %d", test.name, test.expectedIdx, retrievedIdx), t)
+			// t.Fatalf("(%s) Expected index %d but got %d", test.name, test.expectedIdx, retrievedIdx)
+		}
+
+		helpers.PrintSuccessMsg(fmt.Sprintf("%s: successful", test.name))
 	}
 }
 
@@ -5079,6 +5340,163 @@ func TestDeleteFromBpTree(t *testing.T) {
 	}
 }
 
+func TestBTreePersistence(t *testing.T) {
+	testKeysCount := 524288
+	tests, err := generateKV(testKeysCount)
+	if err != nil {
+		panic(err.Error())
+	}
+
+	tmpDir, err := os.MkdirTemp("/tmp", "TestBTreePersistence_*")
+	if err != nil {
+		t.Fatalf("Unable to create temp directory")
+	}
+
+	t.Cleanup(func() {
+		// delete data directory after test
+		err = os.RemoveAll(tmpDir)
+		if err != nil {
+			panic(err.Error())
+		}
+	})
+
+	dir := "baobab"
+	dataDir := filepath.Join(tmpDir, dir)
+	logsDir := filepath.Join(dataDir, "baobab_logs")
+	os.MkdirAll(logsDir, 0750)
+
+	logFile := filepath.Join(logsDir, "baobab.log")
+	lgr := logger.NewLogger(logFile, logger.DEBUG, 50)
+	w := wal.NewWal(lgr)
+	// initialize pager
+	pagr := InitPagerPersistent(t, dataDir)
+
+	// initialize buffer manager
+	cConfig := buffermanager.CacheConfig{
+		CacheSize: 512 * 1024, // 16MB
+	}
+
+	buffManager, err := buffermanager.NewBufferManager(cConfig, w, pagr, true, lgr)
+	if err != nil {
+		pagr.Close()
+		helpers.PrintTestErrorMsg(fmt.Sprintf("Expected no error, got %v", err), t)
+	}
+
+	if buffManager == nil {
+		pagr.Close()
+		helpers.PrintTestErrorMsg("Expected cache, got nil", t)
+	}
+
+	bp, err := NewBpTree(buffManager, w, lgr)
+	if err != nil {
+		t.Fatalf("Unable to initialize b+ tree index: %s", err.Error())
+	}
+
+	if bp == nil {
+		t.Fatalf("expected B+ index got nil")
+	}
+
+	// add keys
+	var start time.Time
+	var end time.Duration
+	var totDur time.Duration
+	for i, test := range tests {
+		start = time.Now()
+		err := bp.Insert(test.key, test.val)
+		end = time.Since(start)
+		totDur += end
+		if err != nil {
+			t.Fatalf("Error while inserting key \"%s\": %v", test.key, err.Error())
+		}
+		fmt.Printf("%d. key added in %v\n", i, end)
+	}
+
+	fmt.Println("===============================================================")
+	fmt.Printf("INSERTED ALL KEYS in %v\n", totDur)
+	fmt.Println("===============================================================")
+
+	// retrieve keys and ensure they were added
+	var retrievedVal []byte
+	for i, test := range tests {
+		retrievedVal, err = bp.Get(test.key)
+		if err != nil {
+			t.Fatalf("Error while retrieving key \"%s\": %v", test.key, err.Error())
+		}
+
+		if !bytes.Equal(retrievedVal, test.val) {
+			t.Fatalf("%d. Expected for key \"%s\" to get value \"%s\" but instead got \"%s\"", i, test.key, test.val, retrievedVal)
+		}
+	}
+
+	// close all instances
+	err = bp.Close()
+	if err != nil {
+		helpers.PrintTestErrorMsg(fmt.Sprintf("Unable to close bptree: %s", err.Error()), t)
+	}
+	helpers.PrintSuccessMsg("successfully closed bptree")
+
+	err = lgr.Close()
+	if err != nil {
+		helpers.PrintTestErrorMsg(fmt.Sprintf("Unable to close logger: %s", err.Error()), t)
+	}
+	helpers.PrintSuccessMsg("successfully closed logger")
+
+	// restart
+	lgr2 := logger.NewLogger(logFile, logger.DEBUG, 50)
+	w2 := wal.NewWal(lgr)
+	// initialize pager
+	pagr2 := InitPagerPersistent(t, dataDir)
+
+	// initialize buffer manager
+	cConfig2 := buffermanager.CacheConfig{
+		CacheSize: 32 * 1024, // 16MB
+	}
+
+	buffManager2, err := buffermanager.NewBufferManager(cConfig2, w2, pagr2, true, lgr2)
+	if err != nil {
+		pagr2.Close()
+		helpers.PrintTestErrorMsg(fmt.Sprintf("Expected no error, got %v", err), t)
+	}
+
+	if buffManager2 == nil {
+		pagr2.Close()
+		helpers.PrintTestErrorMsg("Expected cache, got nil", t)
+	}
+
+	bp2, err := NewBpTree(buffManager2, w2, lgr2)
+	if err != nil {
+		t.Fatalf("Unable to initialize b+ tree index: %s", err.Error())
+	}
+
+	if bp2 == nil {
+		t.Fatalf("expected B+ index got nil")
+	}
+
+	// retrieve keys again
+	for i, test := range tests {
+		retrievedVal, err = bp2.Get(test.key)
+		if err != nil {
+			t.Fatalf("Error while retrieving key \"%s\": %v", test.key, err.Error())
+		}
+
+		if !bytes.Equal(retrievedVal, test.val) {
+			t.Fatalf("%d. Expected for key \"%s\" to get value \"%s\" but instead got \"%s\"", i, test.key, test.val, retrievedVal)
+		}
+	}
+
+	err = bp2.Close()
+	if err != nil {
+		helpers.PrintTestErrorMsg(fmt.Sprintf("Unable to close bptree: %s", err.Error()), t)
+	}
+	helpers.PrintSuccessMsg("successfully closed bptree")
+
+	err = lgr2.Close()
+	if err != nil {
+		helpers.PrintTestErrorMsg(fmt.Sprintf("Unable to close logger: %s", err.Error()), t)
+	}
+	helpers.PrintSuccessMsg("successfully closed logger")
+}
+
 func TestDefragmentNode(t *testing.T) {
 	entries, err := generateSortedKV(5)
 	if err != nil {
@@ -5469,6 +5887,23 @@ func InitPager(t *testing.T) *pgr.Pager {
 	tmpDir := t.TempDir()
 	dataDir := filepath.Join(tmpDir, dir)
 	os.Mkdir(dataDir, 0750)
+	dbFile := filepath.Join(dataDir, "baobab.db")
+	dman, err := diskmanager.NewDiskManager(diskmanager.DiskManagerConfig{DataFile: dbFile})
+
+	if err != nil {
+		helpers.PrintTestErrorMsg(fmt.Sprintf("Could not initialize disk manager: %s", err.Error()), t)
+	}
+
+	freelistFile := filepath.Join(dataDir, "baobab")
+	pgr, err := pgr.NewPager(pgr.PagerConfig{DManager: dman, FreeListFile: freelistFile, WorkerSize: 1500})
+	if err != nil {
+		helpers.PrintTestErrorMsg(fmt.Sprintf("Could not initialize pager: %s", err.Error()), t)
+	}
+
+	return pgr
+}
+
+func InitPagerPersistent(t *testing.T, dataDir string) *pgr.Pager {
 	dbFile := filepath.Join(dataDir, "baobab.db")
 	dman, err := diskmanager.NewDiskManager(diskmanager.DiskManagerConfig{DataFile: dbFile})
 

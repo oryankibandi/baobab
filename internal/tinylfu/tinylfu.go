@@ -20,8 +20,8 @@ const (
 const (
 	// Sample Size (W). The closer the value of W is to number of operations (N) the higher the accuracy
 	SAMPLE_SIZE     = 800000
-	CMS_ERROR_RATE  = 0.1  // 0.001%
-	CMS_PROBABILITY = 0.01 // 0.01%
+	CMS_ERROR_RATE  = 0.001 // 0.001%
+	CMS_PROBABILITY = 0.01  // 0.01%
 )
 
 // Increments count of an item

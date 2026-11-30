@@ -7,16 +7,28 @@ Below shows the layout structure for the metadata page, 8K page and data cell la
  ### Metadata Page Layout
  ```bash
  +----------------------+  offset 0
+ |        Flags         |
+ +----------------------+  offset 1
+ |       Page ID        |
+ +----------------------+  offset 5
+ |         LSN          |
+ +----------------------+  offset 17
  |     Root Page ID     |
- +----------------------+  offset 4
+ +----------------------+  offset 21
  |      Version         |
- +----------------------+  offset 8
+ +----------------------+  offset 25
  |   Tree Height/Depth  |
- +----------------------+  offset 12
+ +----------------------+  offset 29
  |     Page Count       |
- +----------------------+  offset 16
+ +----------------------+  offset 33
  | Max Page ID Assigned |
- +----------------------+  offset 20
+ +----------------------+  offset 37
+ .
+ .
+ .
+ +----------------------+
+ |                      |
+ +----------------------+  offset 8192
  ```
 
  ### Page Layout

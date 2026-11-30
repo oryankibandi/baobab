@@ -408,8 +408,10 @@ func (pgr *Pager) FlushFreeList() {
 	defer cancel()
 
 	select {
-	case t := <-n:
-		fmt.Printf("Flushed free list.Written %d bytes\n", t)
+	case <-n:
+		// freelist flushed
+		n = nil
+		return
 	case <-ctx.Done():
 		helpers.PrintErrorMsg("timeout flushing freelist")
 	}

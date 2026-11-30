@@ -574,18 +574,6 @@ func newShard(shardId uint64, wal *wal.WAL, pgr *pager.Pager, cacheSize uint64, 
 
 	dList := NewDirtyPageList()
 
-	if reserveMetadataEntry {
-		metadataEntry := w.cBuffer.getReserved()
-		if metadataEntry == nil {
-			return nil, BufferManagerError{Message: "Unable to initialize metadata frame"}
-		}
-
-		metadataPage := metadataEntry.entry.GetPage()
-		if metadataPage == nil {
-			return nil, BufferManagerError{Message: "Unable to initialize metadata buffer."}
-		}
-	}
-
 	// worker pool
 	wrk := bmWorkerPool{
 		// queue: make(chan *bmJob, int(windSize)),
@@ -603,6 +591,26 @@ func newShard(shardId uint64, wal *wal.WAL, pgr *pager.Pager, cacheSize uint64, 
 		exitchan: &exChan,
 		shardId:  shardId,
 		lgger:    lgger,
+	}
+
+	if reserveMetadataEntry {
+		metadataEntry := w.cBuffer.getReserved()
+		if metadataEntry == nil {
+			return nil, BufferManagerError{Message: "Unable to initialize metadata frame"}
+		}
+
+		metabuff, _, err := metadataEntry.entry.RawBufferSlice()
+		if err != nil {
+			return nil, BufferManagerError{Message: "Unable to initialize metadata buffer."}
+		}
+
+		// read metadata page into metabuff
+		sh.lgger.Write(PKG_NAME, "newShard", logger.LevelDebug, fmt.Sprintf("(shard.go) READING metadata page"), nil)
+		err = sh.pager.ReadPage(uint32(0), metabuff)
+		if err != nil {
+			sh.lgger.Write(PKG_NAME, "newShard", logger.LevelError, "Unable to read metadata page.", nil)
+			return nil, BufferManagerError{Message: "Unable to read metadata page."}
+		}
 	}
 
 	// start workers

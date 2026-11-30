@@ -91,7 +91,6 @@ func (d *DiskManager) loadPage(off uint32, buff *[]byte) error {
 	if buff == nil {
 		return DiskManagerError{Message: "Invalid buffer provided"}
 	}
-	fmt.Printf("Reading page  at offset -> %d\n", off)
 
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -193,7 +192,7 @@ func (d *DiskManager) ReadReq(buff *[]byte, off uint32, readErr chan error) erro
 
 	if !ok {
 		// Create queue
-		fmt.Println("(diskmanager.ReadReq()) No queue, creating...")
+		// fmt.Println("(diskmanager.ReadReq()) No queue, creating...")
 		jQ := d.newJobQueue(off)
 		d.Queues.Store(off, jQ)
 

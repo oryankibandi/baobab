@@ -130,7 +130,6 @@ func (clk *clock) EvictWithoutClearing(seg SegmentType) (evicted *clockentry) {
 
 				currEntry.mu.Unlock()
 				clk.mu.Unlock()
-				// FIX: Remove debug code below
 				return currEntry
 			}
 		}
@@ -423,22 +422,33 @@ func (cEntry *clockentry) refIfNotReferenced() bool {
 	cEntry.mu.Lock()
 	defer cEntry.mu.Unlock()
 
-	if cEntry.acc {
+	if cEntry.acc && !cEntry.reserved {
+		if cEntry.reserved {
+			fmt.Printf("reserved entry acc is already set\n")
+		}
 		return false
 	}
 
 	if cEntry.markedForEviction {
+		if cEntry.reserved {
+			fmt.Printf("reserved entry is marked for eviction\n")
+		}
 		return false
 	}
 
 	if !cEntry.isOccupied {
+		if cEntry.reserved {
+			fmt.Printf("reserved entry is not occupied\n")
+		}
 		return false
 	}
 
-	cEntry.acc = true
-	cEntry.ref = true
+	if !cEntry.reserved {
+		cEntry.acc = true
+		cEntry.ref = true
+		cEntry.pinCount.Add(1)
+	}
 
-	cEntry.pinCount.Add(1)
 	return true
 }
 
@@ -485,6 +495,8 @@ func NewClock(itemCount uint64, reserve bool) (*clock, error) {
 		}
 		clk.Reserved = e
 		e.reserved = true
+		e.isOccupied = true
+		e.markedForEviction = false
 		e.entry.parentEntry = e
 	}
 

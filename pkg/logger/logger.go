@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
+	// "os"
 	"sync"
 	"sync/atomic"
 
@@ -55,42 +55,44 @@ var (
 
 // Creates a write requests and adds it to queue
 func (l *BaobabLogger) Write(pkg string, fn string, level slog.Level, msg string, rChan *chan bool) error {
-	// 1. construct log req
-	lItem := LogItem{
-		pkg:      pkg,
-		fn:       fn,
-		logLevel: level,
-		msg:      msg,
-	}
-
-	lReq := LogReq{
-		log:     lItem,
-		retChan: rChan,
-	}
-
-	// 2. Send log to queue
-	_, err := l.queue.addItem(&lReq)
-
-	if err != nil {
-		// create error log
-		errLog := LogReq{
-			log: LogItem{
-				pkg:      "testing",
-				fn:       "addItem()",
-				logLevel: LevelError,
-				msg:      err.Error(),
-			},
+	go func() {
+		// 1. construct log req
+		lItem := LogItem{
+			pkg:      pkg,
+			fn:       fn,
+			logLevel: level,
+			msg:      msg,
 		}
-		l.queue.addItem(&errLog)
-		return err
-	}
 
-	// 3. Start queue if is not running
-	shouldRun := !l.running.Load()
+		lReq := LogReq{
+			log:     lItem,
+			retChan: rChan,
+		}
 
-	if shouldRun {
-		go l.run()
-	}
+		// 2. Send log to queue
+		_, err := l.queue.addItem(&lReq)
+
+		if err != nil {
+			// create error log
+			errLog := LogReq{
+				log: LogItem{
+					pkg:      "testing",
+					fn:       "addItem()",
+					logLevel: LevelError,
+					msg:      err.Error(),
+				},
+			}
+			l.queue.addItem(&errLog)
+			// return err
+		}
+
+		// 3. Start queue if is not running
+		shouldRun := !l.running.Load()
+
+		if shouldRun {
+			go l.run()
+		}
+	}()
 
 	return nil
 }
@@ -173,7 +175,7 @@ func NewLogger(logFilePath string, mode LogMode, lSize uint64) *BaobabLogger {
 	}
 
 	// create a multiwriter to std out and log file
-	wr := io.MultiWriter(os.Stdout, lumberjackLogger)
+	wr := io.MultiWriter(lumberjackLogger)
 
 	handler := slog.NewTextHandler(wr, &slog.HandlerOptions{Level: level})
 

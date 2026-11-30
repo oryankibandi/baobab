@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/oryankibandi/baobab/pkg/helpers"
+	"github.com/oryankibandi/baobab/pkg/logger"
 	"github.com/oryankibandi/baobab/pkg/pager"
 	"github.com/oryankibandi/baobab/pkg/wal"
 )
@@ -29,6 +30,8 @@ type BgWriter struct {
 	cache        *shard
 	wal          *wal.WAL
 	pgr          *pager.Pager
+	// logger
+	lgger *logger.BaobabLogger
 
 	// Head of the clock buffer
 	clockBuffer   *clock
@@ -48,66 +51,92 @@ func (bw *BgWriter) Start(wg *sync.WaitGroup) {
 
 	var currFrame *Frame
 	var currEntry *clockentry
-	// var currFrameBuff *[]byte
 	tmp := make([]byte, 8192)
 
-	// time.Sleep(time.Second * 10)
 BgWriterLoop:
 	for {
-		for i := range bw.clockCapacity {
-			select {
-			case <-*bw.exitchan:
-				break BgWriterLoop
-			default:
-				currEntry = &bw.clockBuffer.bPool[i]
-				if !currEntry.refIfNotReferenced() {
-					continue
-				}
-
-				currFrame = &currEntry.entry
-				if !currFrame.isDirty() {
-					currEntry.unref()
-					continue
-				}
-
-				shouldFlush := bw.writtenPages+1 == MAX_PAGES
-
-				currFrame.Acquire(false)
-				k := currFrame.key
-				currFrameBuff, _, err := currFrame.RawBufferSlice()
-				if err != nil {
-					helpers.PrintErrorMsg(fmt.Sprintf("(bgwriter) Error retrieving raw buffer: %s\n", err))
-					currFrame.Release(false)
-					currEntry.unref()
-					continue
-				}
-				fmt.Printf("(bgwriter) flushing page with pid => %d\n", binary.LittleEndian.Uint32((*currFrameBuff)[1:5]))
-				copy(tmp, *currFrameBuff)
-				currFrame.MarkClean()
-				currFrameBuff = nil
-				currFrame.Release(false)
-
-				err = bw.pgr.WritePage(k, &tmp, shouldFlush)
-				if err != nil {
-					helpers.PrintErrorMsg(fmt.Sprintf("(bgwriter) Error writing to page: %s\n", err.Error()))
-					currEntry.unref()
-					continue
-				}
-
-				currEntry.unref()
-				bw.writtenPages++
-			}
-
-			if bw.writtenPages >= MAX_PAGES {
-				bw.writtenPages = 0
-				// bw.pgr.Flush()
-				break
-			}
+		select {
+		case <-*bw.exitchan:
+			// one last run to write dirty pages
+			bw.cleanDirtyPages(currFrame, currEntry, &tmp, false)
+			bw.pgr.Flush()
+			break BgWriterLoop
+		default:
+			// normal run
+			bw.cleanDirtyPages(currFrame, currEntry, &tmp, true)
 		}
 		time.Sleep(time.Millisecond * BGWRITER_DELAY)
 	}
 
 	helpers.PrintInfoMsg("terminated background writer")
+}
+
+// cleanDirtyPages loops through the clock buffer and flushed dirty pages.
+// When rateLimit is set to true, we only flush  MAX_PAGES at a time
+func (bw *BgWriter) cleanDirtyPages(currFrame *Frame, currEntry *clockentry, tmp *[]byte, rateLimit bool) {
+	for i := range bw.clockCapacity {
+		currEntry = &bw.clockBuffer.bPool[i]
+		if !currEntry.refIfNotReferenced() {
+			continue
+		}
+
+		currFrame = &currEntry.entry
+		if !currFrame.isDirty() {
+			// fmt.Printf("frame: %d not dirty...\n", currFrame.key)
+			if !currEntry.reserved {
+				currEntry.unref()
+			}
+			continue
+		}
+
+		shouldFlush := bw.writtenPages+1 == MAX_PAGES
+		bw.writtenPages = 0
+
+		currFrame.Acquire(false)
+		k := currFrame.key
+		currFrameBuff, _, err := currFrame.RawBufferSlice()
+		if err != nil {
+			bw.lgger.Write(PKG_NAME, "bgwriter", logger.LevelError, fmt.Sprintf("(bgwriter) Error retrieving raw buffer: %s\n", err.Error()), nil)
+			currFrame.Release(false)
+			if !currEntry.reserved {
+				currEntry.unref()
+			}
+			continue
+		}
+		bw.lgger.Write(PKG_NAME, "bgwriter", logger.LevelDebug, fmt.Sprintf("(bgwriter) flushing page with pid => %d", binary.LittleEndian.Uint32((*currFrameBuff)[1:5])), nil)
+		if currEntry.reserved {
+			bw.lgger.Write(PKG_NAME, "bgwriter", logger.LevelDebug, fmt.Sprintf("(bgwriter) Curr Root -> %d", binary.LittleEndian.Uint32((*currFrameBuff)[17:21])), nil)
+		}
+		copy(*tmp, *currFrameBuff)
+		currFrame.MarkClean()
+		currFrameBuff = nil
+
+		currFrame.Release(false)
+
+		err = bw.pgr.WritePage(k, tmp, shouldFlush)
+		if err != nil {
+			bw.lgger.Write(PKG_NAME, "bgwriter", logger.LevelError, fmt.Sprintf("(bgwriter) Error writing to page: %s", err.Error()), nil)
+			if !currEntry.reserved {
+				currEntry.unref()
+			}
+			continue
+		}
+		bw.writtenPages++
+
+		if !currEntry.reserved {
+			currEntry.unref()
+		}
+
+		// if rateLimit {
+		// 	bw.writtenPages++
+
+		// 	if bw.writtenPages >= MAX_PAGES {
+		// 		bw.writtenPages = 0
+		// 		bw.pgr.Flush()
+		// 		break
+		// 	}
+		// }
+	}
 }
 
 // periodically flushes free list to disk if dirty
@@ -140,5 +169,6 @@ func NewBgWriter(cache *shard, wal *wal.WAL, clockBuffHead *clock, pgr *pager.Pa
 		pgr:           pgr,
 		shardId:       cache.shardId,
 		exitchan:      cache.exitchan,
+		lgger:         cache.lgger,
 	}
 }
