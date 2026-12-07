@@ -5669,7 +5669,7 @@ func TestRangeScan(t *testing.T) {
 
 	// Backward iteration
 	endIdx = int32(testKeysCount / 2)
-	startIdx = int32(float32(testKeysCount/2) - float32(testKeysCount)*0.2)
+	startIdx = int32(float32(float32(endIdx) - float32(testKeysCount)*0.2))
 
 	lowerBoundBackIter := Bound{
 		Key:       tests[startIdx].key,
@@ -5710,6 +5710,15 @@ func TestRangeScan(t *testing.T) {
 		t.Fatalf("Expected cursor upper bound `Inclusive` field to be set to %t but got %t", upperBoundBackIter.Inclusive, cur2.UpperBound.Inclusive)
 	}
 
+	succ, err := cur2.SeekEnd()
+	if err != nil {
+		t.Fatalf("Expected no error, got %s", err.Error())
+	}
+
+	if !succ {
+		t.Fatal("Unable to seek to end of cursor")
+	}
+
 	iterations = 0
 	var reachedlowerBound bool
 	var nextKey []byte
@@ -5729,7 +5738,7 @@ func TestRangeScan(t *testing.T) {
 				t.Fatalf("Lower bound already reached. Expected retrieved key to be nil, instead got %s", retrievedKey.Key)
 			}
 
-			if eK := tests[startIdx+iterations]; !bytes.Equal(retrievedKey.Key, eK.key) {
+			if eK := tests[endIdx-iterations]; !bytes.Equal(retrievedKey.Key, eK.key) {
 				t.Logf("reachedUpperBound -> %t", reachedUpperBound)
 				t.Fatalf("%d. Expected retrieved next key to be %s instead got %v", iterations, eK.key, retrievedKey.Key)
 			}
@@ -5738,8 +5747,8 @@ func TestRangeScan(t *testing.T) {
 				t.Fatalf("Expected retrieved key: %s to be less than next key: %s", retrievedKey.Key, nextKey)
 			}
 
-			if upperBoundBackIter.Key != nil && bytes.Compare(retrievedKey.Key, upperBoundBackIter.Key) != -1 {
-				t.Fatalf("Expected retrieved key to be less than or equal to theupper bound in back iteration.")
+			if upperBoundBackIter.Key != nil && bytes.Compare(retrievedKey.Key, upperBoundBackIter.Key) == 1 {
+				t.Fatalf("Expected retrieved key to be less than or equal to the upper bound in back iteration.")
 			}
 		}
 
@@ -5756,6 +5765,8 @@ func TestRangeScan(t *testing.T) {
 		iterations++
 	}
 
+	t.Logf("iterations -> %d", iterations)
+	t.Logf("endIdx -> %d\t startIdx -> %d\n", endIdx, startIdx)
 	if f := int32(endIdx - startIdx); iterations > f+2 {
 		t.Fatalf("Expected only %d iterations, instead got %d", f, iterations)
 	}
@@ -6050,13 +6061,12 @@ func TestRangeBackwardScanInfiniteLowerBound(t *testing.T) {
 	}
 
 	// seek to upper bound
-	// TODO: Implement a SeekLast() method
-	f, err := cur.Seek(cur.UpperBound.Key)
+	f, err := cur.SeekEnd()
 	if err != nil && !f {
 		t.Fatal("Unable to seek to last key")
 	}
 
-	// Forward iteration
+	// Backward iteration
 	var iterations int32
 	var reachedlowerBound bool
 	var nextKey []byte
@@ -6100,6 +6110,12 @@ func TestRangeBackwardScanInfiniteLowerBound(t *testing.T) {
 
 		nextKey = retrievedKey.Key
 		iterations++
+	}
+
+	cur.Close()
+	_, err = cur.Next()
+	if err == nil {
+		t.Fatalf("Expected closed cursor to be invalid")
 	}
 }
 
@@ -6518,7 +6534,7 @@ func TestSeekStart(t *testing.T) {
 }
 
 func TestSeekStartInfinite(t *testing.T) {
-	testKeysCount := 1000
+	testKeysCount := 5000
 	tests, err := generateSortedKV(testKeysCount)
 	if err != nil {
 		panic(err.Error())
@@ -6642,6 +6658,620 @@ func TestSeekStartInfinite(t *testing.T) {
 	t.Logf("Retrieved key: %s", item.Key)
 	if !bytes.Equal(item.Key, seekKey) {
 		t.Fatalf("Expected to get seeked key: %s, instead got %s", seekKey, item.Key)
+	}
+}
+
+// TestForwardScanWholeIndex tests a whole index forward scan
+func TestForwardScanFullIndex(t *testing.T) {
+	testKeysCount := 5000
+	tests, err := generateSortedKV(testKeysCount)
+	if err != nil {
+		panic(err.Error())
+	}
+
+	tmpDir, err := os.MkdirTemp("/tmp", "TestBTreePersistence_*")
+	if err != nil {
+		t.Fatalf("Unable to create temp directory")
+	}
+
+	dir := "baobab"
+	dataDir := filepath.Join(tmpDir, dir)
+	logsDir := filepath.Join(dataDir, "baobab_logs")
+	os.MkdirAll(logsDir, 0750)
+
+	logFile := filepath.Join(logsDir, "baobab.log")
+	lgr := logger.NewLogger(logFile, logger.DEBUG, 50)
+	w := wal.NewWal(lgr)
+	// initialize pager
+	pagr := InitPagerPersistent(t, dataDir)
+
+	// initialize buffer manager
+	cConfig := buffermanager.CacheConfig{
+		CacheSize: 16 * 1024, // 16MB
+	}
+
+	buffManager, err := buffermanager.NewBufferManager(cConfig, w, pagr, true, lgr)
+	if err != nil {
+		pagr.Close()
+		helpers.PrintTestErrorMsg(fmt.Sprintf("Expected no error, got %v", err), t)
+	}
+
+	if buffManager == nil {
+		pagr.Close()
+		helpers.PrintTestErrorMsg("Expected cache, got nil", t)
+	}
+
+	bp, err := NewBpTree(buffManager, w, lgr)
+	if err != nil {
+		t.Fatalf("Unable to initialize b+ tree index: %s", err.Error())
+	}
+
+	if bp == nil {
+		t.Fatalf("expected B+ index got nil")
+	}
+
+	t.Cleanup(func() {
+		bpErr := bp.Close()
+		if bpErr != nil {
+			t.Logf("Unable to close bptree: %s", bpErr.Error())
+		}
+
+		// delete data directory after test
+		err = os.RemoveAll(tmpDir)
+		if err != nil {
+			panic(err.Error())
+		}
+	})
+
+	// add keys
+	for i, test := range tests {
+		fmt.Printf("%d. Key: %s, Val: %s\n", i, test.key, test.val)
+		err := bp.Insert(test.key, test.val)
+		if err != nil {
+			t.Fatalf("Error while inserting key \"%s\": %v", test.key, err.Error())
+		}
+	}
+
+	// infinite upper and lower bounds
+	lowerBound := Bound{}
+	upperBound := Bound{}
+
+	t.Logf("LOWER BOUND: %s\n", lowerBound.Key)
+	t.Logf("UPPER BOUND: %s\n", upperBound.Key)
+
+	cur, err := bp.RangeScan(lowerBound, upperBound)
+	if err != nil {
+		t.Fatalf("Expected no error, got %s", err.Error())
+	}
+
+	if cur == nil {
+		t.Fatalf("Got nil cursor")
+	}
+
+	if !bytes.Equal(cur.LowerBound.Key, lowerBound.Key) {
+		t.Fatalf("Mismatched lower bound keys. Issued lower bound key is %s, received cursor lower bound key is %s", lowerBound.Key, cur.LowerBound.Key)
+	}
+
+	if cur.LowerBound.Inclusive != lowerBound.Inclusive {
+		t.Fatalf("Expected cursor lower bound `Inclusive` field to be set to %t but got %t", lowerBound.Inclusive, cur.LowerBound.Inclusive)
+	}
+
+	if !bytes.Equal(cur.UpperBound.Key, upperBound.Key) {
+		t.Fatalf("Mismatched upper bound keys. Issued upper bound key is %s, received cursor upper bound key is %s", upperBound.Key, cur.UpperBound.Key)
+	}
+
+	if cur.UpperBound.Inclusive != upperBound.Inclusive {
+		t.Fatalf("Expected cursor upper bound `Inclusive` field to be set to %t but got %t", upperBound.Inclusive, cur.UpperBound.Inclusive)
+	}
+
+	// seek to first item
+	seekKey := tests[0].key
+	t.Logf("(first item) seek key: %s", seekKey)
+	f, err := cur.SeekStart()
+	if err != nil {
+		t.Fatalf("Expected no error, got %s", err.Error())
+	}
+
+	if !f {
+		t.Fatalf("key %s not found.", seekKey)
+	}
+
+	// iterate till last iten
+	var iterations int32
+	var reachedUpperBound bool
+	var prevKey []byte
+
+	var startIdx int32 = 0
+
+	retrievedKey := RangeScanItem{
+		HasNext: true,
+	}
+
+	for retrievedKey.HasNext {
+		retrievedKey, err = cur.Next()
+		if err != nil {
+			t.Fatalf("Expected no error, got %s", err.Error())
+		}
+
+		fmt.Printf("%d. key -> %s\n", iterations, retrievedKey.Key)
+		if retrievedKey.Key != nil {
+			if reachedUpperBound {
+				t.Fatalf("Upper bound already reached. Expected retrieved key to be nil, instead got %s", retrievedKey.Key)
+			}
+
+			if eK := tests[startIdx+iterations]; !bytes.Equal(retrievedKey.Key, eK.key) {
+				t.Logf("reachedUpperBound -> %t", reachedUpperBound)
+				if iterations > 0 {
+					t.Logf("Prev Key -> %s\n", tests[startIdx+iterations-1])
+				}
+				t.Logf("Next Key -> %s\n", tests[startIdx+iterations+1])
+				t.Fatalf("%d. Expected retrieved next key to be %s instead got %s", iterations, eK.key, retrievedKey.Key)
+			}
+
+			if bytes.Compare(prevKey, retrievedKey.Key) != -1 {
+				t.Fatalf("Expected retrieved key: %s to be greater than previous key: %s", retrievedKey.Key, prevKey)
+			}
+		}
+
+		if retrievedKey.Key == nil {
+			// reached upper bound
+			reachedUpperBound = true
+		}
+
+		prevKey = retrievedKey.Key
+		iterations++
+	}
+
+	if f := int32(len(tests)); iterations > f+2 {
+		t.Fatalf("Expected only %d iterations, instead got %d", f, iterations)
+	}
+
+	cur.Close()
+	_, err = cur.Next()
+	if err == nil {
+		t.Fatalf("Expected closed cursor to be invalid")
+	}
+}
+
+// TestForwardScanFullIndex tests a whole index forward scan
+func TestBackwardScanFullIndex(t *testing.T) {
+	testKeysCount := 5000
+	tests, err := generateSortedKV(testKeysCount)
+	if err != nil {
+		panic(err.Error())
+	}
+
+	tmpDir, err := os.MkdirTemp("/tmp", "TestBTreePersistence_*")
+	if err != nil {
+		t.Fatalf("Unable to create temp directory")
+	}
+
+	dir := "baobab"
+	dataDir := filepath.Join(tmpDir, dir)
+	logsDir := filepath.Join(dataDir, "baobab_logs")
+	os.MkdirAll(logsDir, 0750)
+
+	logFile := filepath.Join(logsDir, "baobab.log")
+	lgr := logger.NewLogger(logFile, logger.DEBUG, 50)
+	w := wal.NewWal(lgr)
+	// initialize pager
+	pagr := InitPagerPersistent(t, dataDir)
+
+	// initialize buffer manager
+	cConfig := buffermanager.CacheConfig{
+		CacheSize: 16 * 1024, // 16MB
+	}
+
+	buffManager, err := buffermanager.NewBufferManager(cConfig, w, pagr, true, lgr)
+	if err != nil {
+		pagr.Close()
+		helpers.PrintTestErrorMsg(fmt.Sprintf("Expected no error, got %v", err), t)
+	}
+
+	if buffManager == nil {
+		pagr.Close()
+		helpers.PrintTestErrorMsg("Expected cache, got nil", t)
+	}
+
+	bp, err := NewBpTree(buffManager, w, lgr)
+	if err != nil {
+		t.Fatalf("Unable to initialize b+ tree index: %s", err.Error())
+	}
+
+	if bp == nil {
+		t.Fatalf("expected B+ index got nil")
+	}
+
+	t.Cleanup(func() {
+		bpErr := bp.Close()
+		if bpErr != nil {
+			t.Logf("Unable to close bptree: %s", bpErr.Error())
+		}
+
+		// delete data directory after test
+		err = os.RemoveAll(tmpDir)
+		if err != nil {
+			panic(err.Error())
+		}
+	})
+
+	// add keys
+	for _, test := range tests {
+		err := bp.Insert(test.key, test.val)
+		if err != nil {
+			t.Fatalf("Error while inserting key \"%s\": %v", test.key, err.Error())
+		}
+	}
+
+	// infinite upper and lower bounds
+	lowerBound := Bound{}
+	upperBound := Bound{}
+
+	t.Logf("LOWER BOUND: %s\n", lowerBound.Key)
+	t.Logf("UPPER BOUND: %s\n", upperBound.Key)
+
+	cur, err := bp.RangeScan(lowerBound, upperBound)
+	if err != nil {
+		t.Fatalf("Expected no error, got %s", err.Error())
+	}
+
+	if cur == nil {
+		t.Fatalf("Got nil cursor")
+	}
+
+	if !bytes.Equal(cur.LowerBound.Key, lowerBound.Key) {
+		t.Fatalf("Mismatched lower bound keys. Issued lower bound key is %s, received cursor lower bound key is %s", lowerBound.Key, cur.LowerBound.Key)
+	}
+
+	if cur.LowerBound.Inclusive != lowerBound.Inclusive {
+		t.Fatalf("Expected cursor lower bound `Inclusive` field to be set to %t but got %t", lowerBound.Inclusive, cur.LowerBound.Inclusive)
+	}
+
+	if !bytes.Equal(cur.UpperBound.Key, upperBound.Key) {
+		t.Fatalf("Mismatched upper bound keys. Issued upper bound key is %s, received cursor upper bound key is %s", upperBound.Key, cur.UpperBound.Key)
+	}
+
+	if cur.UpperBound.Inclusive != upperBound.Inclusive {
+		t.Fatalf("Expected cursor upper bound `Inclusive` field to be set to %t but got %t", upperBound.Inclusive, cur.UpperBound.Inclusive)
+	}
+
+	// seek to last item
+	seekKey := tests[len(tests)-1].key
+	t.Logf("(last item) seek key: %s", seekKey)
+	f, err := cur.SeekEnd()
+	if err != nil {
+		t.Fatalf("Expected no error, got %s", err.Error())
+	}
+
+	if !f {
+		t.Fatalf("key %s not found.", seekKey)
+	}
+
+	// Backward iteration
+	var iterations int32
+	var reachedlowerBound bool
+	var nextKey []byte
+
+	var endIdx int32 = int32(len(tests) - 1)
+
+	retrievedKey := RangeScanItem{
+		HasPrev: true,
+	}
+
+	for retrievedKey.HasPrev {
+		retrievedKey, err = cur.Prev()
+		if err != nil {
+			t.Fatalf("(%d). Expected no error, got %s", iterations, err.Error())
+		}
+
+		if retrievedKey.Key != nil {
+			if reachedlowerBound {
+				t.Fatalf("Lower bound already reached. Expected retrieved key to be nil, instead got %s", retrievedKey.Key)
+			}
+
+			if eK := tests[endIdx-iterations]; !bytes.Equal(retrievedKey.Key, eK.key) {
+				t.Fatalf("%d. Expected retrieved prev key to be %s instead got %v", iterations, eK.key, retrievedKey.Key)
+			}
+
+			if nextKey != nil && bytes.Compare(retrievedKey.Key, nextKey) == 1 {
+				t.Fatalf("Expected retrieved key: %s to be less than next key: %s", retrievedKey.Key, nextKey)
+			}
+
+			if upperBound.Key != nil && bytes.Compare(retrievedKey.Key, upperBound.Key) == 1 {
+				t.Fatalf("%d. Expected retrieved key to be less than or equal to the upper bound in back iteration.", iterations)
+			}
+		}
+
+		if retrievedKey.Key == nil {
+			// reached lower bound
+			reachedlowerBound = true
+		}
+
+		nextKey = retrievedKey.Key
+		iterations++
+	}
+
+	if f := int32(len(tests)); iterations > f+2 {
+		t.Fatalf("Expected only %d iterations, instead got %d", f, iterations)
+	}
+
+	cur.Close()
+	_, err = cur.Next()
+	if err == nil {
+		t.Fatalf("Expected closed cursor to be invalid")
+	}
+}
+
+func TestSeekEnd(t *testing.T) {
+	testKeysCount := 1000
+	tests, err := generateSortedKV(testKeysCount)
+	if err != nil {
+		panic(err.Error())
+	}
+
+	tmpDir, err := os.MkdirTemp("/tmp", "TestBTreePersistence_*")
+	if err != nil {
+		t.Fatalf("Unable to create temp directory")
+	}
+
+	dir := "baobab"
+	dataDir := filepath.Join(tmpDir, dir)
+	logsDir := filepath.Join(dataDir, "baobab_logs")
+	os.MkdirAll(logsDir, 0750)
+
+	logFile := filepath.Join(logsDir, "baobab.log")
+	lgr := logger.NewLogger(logFile, logger.DEBUG, 50)
+	w := wal.NewWal(lgr)
+	// initialize pager
+	pagr := InitPagerPersistent(t, dataDir)
+
+	// initialize buffer manager
+	cConfig := buffermanager.CacheConfig{
+		CacheSize: 16 * 1024, // 16MB
+	}
+
+	buffManager, err := buffermanager.NewBufferManager(cConfig, w, pagr, true, lgr)
+	if err != nil {
+		pagr.Close()
+		helpers.PrintTestErrorMsg(fmt.Sprintf("Expected no error, got %v", err), t)
+	}
+
+	if buffManager == nil {
+		pagr.Close()
+		helpers.PrintTestErrorMsg("Expected cache, got nil", t)
+	}
+
+	bp, err := NewBpTree(buffManager, w, lgr)
+	if err != nil {
+		t.Fatalf("Unable to initialize b+ tree index: %s", err.Error())
+	}
+
+	if bp == nil {
+		t.Fatalf("expected B+ index got nil")
+	}
+
+	t.Cleanup(func() {
+		bpErr := bp.Close()
+		if bpErr != nil {
+			t.Logf("Unable to close bptree: %s", bpErr.Error())
+		}
+
+		// delete data directory after test
+		err = os.RemoveAll(tmpDir)
+		if err != nil {
+			panic(err.Error())
+		}
+	})
+
+	// add keys
+	for _, test := range tests {
+		err := bp.Insert(test.key, test.val)
+		if err != nil {
+			t.Fatalf("Error while inserting key \"%s\": %v", test.key, err.Error())
+		}
+	}
+
+	startIdx := int32(testKeysCount / 2)
+	endIdx := int32(float32(testKeysCount/2) + float32(testKeysCount)*0.2)
+
+	lowerBound := Bound{
+		Key:       tests[startIdx].key,
+		Inclusive: true,
+	}
+
+	upperBound := Bound{
+		Key:       tests[endIdx].key,
+		Inclusive: true,
+	}
+
+	t.Logf("LOWER BOUND: %s\n", lowerBound.Key)
+	t.Logf("UPPER BOUND: %s\n", upperBound.Key)
+
+	cur, err := bp.RangeScan(lowerBound, upperBound)
+	if err != nil {
+		t.Fatalf("Expected no error, got %s", err.Error())
+	}
+
+	if cur == nil {
+		t.Fatalf("Got nil cursor")
+	}
+
+	if !bytes.Equal(cur.LowerBound.Key, lowerBound.Key) {
+		t.Fatalf("Mismatched lower bound keys. Issued lower bound key is %s, received cursor lower bound key is %s", lowerBound.Key, cur.LowerBound.Key)
+	}
+
+	if cur.LowerBound.Inclusive != lowerBound.Inclusive {
+		t.Fatalf("Expected cursor lower bound `Inclusive` field to be set to %t but got %t", lowerBound.Inclusive, cur.LowerBound.Inclusive)
+	}
+
+	if !bytes.Equal(cur.UpperBound.Key, upperBound.Key) {
+		t.Fatalf("Mismatched upper bound keys. Issued upper bound key is %s, received cursor upper bound key is %s", upperBound.Key, cur.UpperBound.Key)
+	}
+
+	if cur.UpperBound.Inclusive != upperBound.Inclusive {
+		t.Fatalf("Expected cursor upper bound `Inclusive` field to be set to %t but got %t", upperBound.Inclusive, cur.UpperBound.Inclusive)
+	}
+
+	// seek to last item
+	seekKey := tests[endIdx].key
+	t.Logf("(first item) seek key: %s", seekKey)
+	f, err := cur.SeekEnd()
+	if err != nil {
+		t.Fatalf("Expected no error, got %s", err.Error())
+	}
+
+	if !f {
+		t.Fatalf("key %s not found.", seekKey)
+	}
+
+	item, err := cur.Prev()
+	if err != nil {
+		t.Fatalf("Expected no error, got %s", err.Error())
+	}
+
+	t.Logf("Retrieved key: %s", item.Key)
+	if !bytes.Equal(item.Key, seekKey) {
+		t.Fatalf("Expected to get seeked key: %s, instead got %s", seekKey, item.Key)
+	}
+
+	cur.Close()
+	_, err = cur.Next()
+	if err == nil {
+		t.Fatalf("Expected closed cursor to be invalid")
+	}
+}
+
+func TestSeekEndInfinite(t *testing.T) {
+	testKeysCount := 1000
+	tests, err := generateSortedKV(testKeysCount)
+	if err != nil {
+		panic(err.Error())
+	}
+
+	tmpDir, err := os.MkdirTemp("/tmp", "TestBTreePersistence_*")
+	if err != nil {
+		t.Fatalf("Unable to create temp directory")
+	}
+
+	dir := "baobab"
+	dataDir := filepath.Join(tmpDir, dir)
+	logsDir := filepath.Join(dataDir, "baobab_logs")
+	os.MkdirAll(logsDir, 0750)
+
+	logFile := filepath.Join(logsDir, "baobab.log")
+	lgr := logger.NewLogger(logFile, logger.DEBUG, 50)
+	w := wal.NewWal(lgr)
+	// initialize pager
+	pagr := InitPagerPersistent(t, dataDir)
+
+	// initialize buffer manager
+	cConfig := buffermanager.CacheConfig{
+		CacheSize: 16 * 1024, // 16MB
+	}
+
+	buffManager, err := buffermanager.NewBufferManager(cConfig, w, pagr, true, lgr)
+	if err != nil {
+		pagr.Close()
+		helpers.PrintTestErrorMsg(fmt.Sprintf("Expected no error, got %v", err), t)
+	}
+
+	if buffManager == nil {
+		pagr.Close()
+		helpers.PrintTestErrorMsg("Expected cache, got nil", t)
+	}
+
+	bp, err := NewBpTree(buffManager, w, lgr)
+	if err != nil {
+		t.Fatalf("Unable to initialize b+ tree index: %s", err.Error())
+	}
+
+	if bp == nil {
+		t.Fatalf("expected B+ index got nil")
+	}
+
+	t.Cleanup(func() {
+		bpErr := bp.Close()
+		if bpErr != nil {
+			t.Logf("Unable to close bptree: %s", bpErr.Error())
+		}
+
+		// delete data directory after test
+		err = os.RemoveAll(tmpDir)
+		if err != nil {
+			panic(err.Error())
+		}
+	})
+
+	// add keys
+	for _, test := range tests {
+		err := bp.Insert(test.key, test.val)
+		if err != nil {
+			t.Fatalf("Error while inserting key \"%s\": %v", test.key, err.Error())
+		}
+	}
+
+	startIdx := int32(testKeysCount / 2)
+
+	lowerBound := Bound{
+		Key:       tests[startIdx].key,
+		Inclusive: true,
+	}
+	upperBound := Bound{}
+
+	t.Logf("LOWER BOUND: %s\n", lowerBound.Key)
+	t.Logf("UPPER BOUND: %s\n", upperBound.Key)
+
+	cur, err := bp.RangeScan(lowerBound, upperBound)
+	if err != nil {
+		t.Fatalf("Expected no error, got %s", err.Error())
+	}
+
+	if cur == nil {
+		t.Fatalf("Got nil cursor")
+	}
+
+	if !bytes.Equal(cur.LowerBound.Key, lowerBound.Key) {
+		t.Fatalf("Mismatched lower bound keys. Issued lower bound key is %s, received cursor lower bound key is %s", lowerBound.Key, cur.LowerBound.Key)
+	}
+
+	if cur.LowerBound.Inclusive != lowerBound.Inclusive {
+		t.Fatalf("Expected cursor lower bound `Inclusive` field to be set to %t but got %t", lowerBound.Inclusive, cur.LowerBound.Inclusive)
+	}
+
+	if !bytes.Equal(cur.UpperBound.Key, upperBound.Key) {
+		t.Fatalf("Mismatched upper bound keys. Issued upper bound key is %s, received cursor upper bound key is %s", upperBound.Key, cur.UpperBound.Key)
+	}
+
+	if cur.UpperBound.Inclusive != upperBound.Inclusive {
+		t.Fatalf("Expected cursor upper bound `Inclusive` field to be set to %t but got %t", upperBound.Inclusive, cur.UpperBound.Inclusive)
+	}
+
+	// seek to last item
+	seekKey := tests[testKeysCount-1].key
+	t.Logf("(first item) seek key: %s", seekKey)
+	f, err := cur.SeekEnd()
+	if err != nil {
+		t.Fatalf("Expected no error, got %s", err.Error())
+	}
+
+	if !f {
+		t.Fatalf("key %s not found.", seekKey)
+	}
+
+	item, err := cur.Prev()
+	if err != nil {
+		t.Fatalf("Expected no error, got %s", err.Error())
+	}
+
+	t.Logf("Retrieved key: %s", item.Key)
+	if !bytes.Equal(item.Key, seekKey) {
+		t.Fatalf("Expected to get seeked key: %s, instead got %s", seekKey, item.Key)
+	}
+
+	cur.Close()
+	_, err = cur.Next()
+	if err == nil {
+		t.Fatalf("Expected closed cursor to be invalid")
 	}
 }
 

@@ -159,7 +159,7 @@ func (c *Cursor) Prev() (ri RangeScanItem, e error) {
 		prevNodePid := binary.LittleEndian.Uint32((*nodeBuff)[47:51])
 		if prevNodePid == 0 {
 			fmt.Printf("No prev node\n")
-			item.HasNext = false
+			item.HasPrev = false
 		} else {
 			prevNode, _, err := c.tree.buffermanager.Get(prevNodePid)
 			if err != nil {
@@ -167,7 +167,7 @@ func (c *Cursor) Prev() (ri RangeScanItem, e error) {
 			}
 
 			prevNode.Acquire(true)
-			prevNodeBuff, _, err := currNode.RawBufferSlice()
+			prevNodeBuff, _, err := prevNode.RawBufferSlice()
 			if err != nil {
 				prevNode.Release(true)
 				prevNode.Unreference()
@@ -265,6 +265,60 @@ func (c *Cursor) SeekStart() (found bool, e error) {
 		}
 	} else {
 		rnge, err = c.tree.rangeGetFirst()
+		if err != nil {
+			return false, err
+		}
+	}
+
+	newNodePid := binary.LittleEndian.Uint32(rnge[4:])
+	idx := int32(binary.LittleEndian.Uint32(rnge[:4]))
+	if idx < 0 {
+		return false, BTreeError{Message: "key not found"}
+	}
+
+	if newNodePid != c.NodePid {
+		// unreference old frame
+		oldNode, _, err := c.tree.buffermanager.Get(c.NodePid)
+		if err != nil {
+			return false, BTreeError{Message: "Unable to unreference old node"}
+		}
+
+		oldNode.Unreference()
+		oldNode.Unreference()
+	} else {
+		// landed on the same node. Current node referenced twice since we passed
+		// through it again while searching for key. unreference.
+		newNode, _, err := c.tree.buffermanager.Get(newNodePid)
+		if err != nil {
+			return false, BTreeError{Message: "Unable to unreference new node"}
+		}
+
+		newNode.Unreference()
+		newNode.Unreference()
+	}
+
+	c.NodePid = newNodePid
+	c.Index = uint32(idx)
+
+	return true, nil
+}
+
+// SeekEnd moves the cursor to the end of the range.
+// When used with cursors with infinite upper bound, cursor seeks to end of
+// the index, else seeks to upper bound.
+// returns true/false depending on whether the key range was found
+// and error if any.
+func (c *Cursor) SeekEnd() (found bool, e error) {
+	var rnge []byte
+	var err error
+
+	if c.UpperBound.Key != nil {
+		rnge, err = c.tree.rangeGet(c.UpperBound.Key)
+		if err != nil {
+			return false, err
+		}
+	} else {
+		rnge, err = c.tree.rangeGetLast()
 		if err != nil {
 			return false, err
 		}

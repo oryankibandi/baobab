@@ -2111,7 +2111,7 @@ func (bp *BpTree) rangeGet(key []byte) (r []byte, e error) {
 	return rnge, nil
 }
 
-// rangeGet searches the B+ Tree and finds a node.
+// rangeGet searches the B+ Tree and retrieves first item in the index.
 // returns:
 //
 //	r - a range. A 8 byte encoded value with:
@@ -2196,6 +2196,98 @@ func (bp *BpTree) rangeGetFirst() (r []byte, e error) {
 
 	rnge := make([]byte, 8)
 	binary.LittleEndian.PutUint32(rnge[:4], uint32(0))
+	copy(rnge[4:], (*currNodeBuff)[1:5])
+
+	if idx < 0 {
+		// key range node found, release node
+		currNode.Unreference()
+	}
+
+	currNode.Release(true)
+
+	return rnge, nil
+}
+
+// rangeGet searches the B+ Tree and retrieves first item in the index.
+// returns:
+//
+//	r - a range. A 8 byte encoded value with:
+//			1. start index(first 4 bytes) in little endian signed integer(uses two's compliment to encode negative numbers)
+//			2. node pid(last  4 bytes) in little endian unsigned integer
+//	e - error if any
+func (bp *BpTree) rangeGetLast() (r []byte, e error) {
+	var currNode *bm.Frame
+	var currNodeBuff *[]byte
+	var err error
+	var isLeaf bool
+
+	rootPid := bp.root.Load()
+	if rootPid == 0 {
+		return nil, BTreeError{Message: "Index not initialized"}
+	}
+	bp.lgger.Write(PKG_NAME, "rangeGet", logger.LevelDebug, fmt.Sprintf("(GET) RootNodePID: %d\n", rootPid), nil)
+
+	currNode, _, err = bp.buffermanager.Get(rootPid)
+	if err != nil {
+		return nil, err
+	}
+
+	// acquire shared latch
+	currNode.Acquire(true)
+
+	currNodeBuff, _, err = currNode.RawBufferSlice()
+	if err != nil {
+		return nil, err
+	}
+
+	isLeaf = !helpers.BitIsSet(&(*currNodeBuff)[0], pgr.IsInternal)
+
+	var idx int32
+	var ptr uint32
+	for !isLeaf {
+		ptr = binary.LittleEndian.Uint32((*currNodeBuff)[39:43])
+
+		if ptr == 0 {
+			currNode.Release(true)
+			currNode.Unreference()
+			return nil, nil
+		}
+
+		// release currNode's shared latch before acquiring the child's latch
+		currNode.Release(true)
+		currNode.Unreference()
+
+		currNode, _, err = bp.buffermanager.Get(ptr)
+		if err != nil {
+			return nil, err
+		}
+
+		if currNode == nil {
+			panic(fmt.Sprintf("No node with pid %d retrieved", ptr))
+		}
+
+		// acquire node's shared latch
+		currNode.Acquire(true)
+
+		currNodeBuff, _, err = currNode.RawBufferSlice()
+		if err != nil {
+			currNode.Release(true)
+			currNode.Unreference()
+			return nil, err
+		}
+
+		// check if is a leaf node
+		isLeaf = !helpers.BitIsSet(&(*currNodeBuff)[0], pgr.IsInternal)
+	}
+
+	itemCount := binary.LittleEndian.Uint32((*currNodeBuff)[17:21])
+	if itemCount == 0 {
+		currNode.Unreference()
+		return nil, BTreeError{Message: "Curr node has no items."}
+	}
+
+	rnge := make([]byte, 8)
+	binary.LittleEndian.PutUint32(rnge[:4], itemCount-1)
 	copy(rnge[4:], (*currNodeBuff)[1:5])
 
 	if idx < 0 {
@@ -2637,7 +2729,7 @@ func findKeyPath(fr *[]byte, searchKey []byte) (sepKey [][]byte, child []byte, e
 // findFirstPtr retrieves the first child pointer in `fr`
 // fr parameter should be an internal node
 func findFirstPtr(fr *[]byte) (ptr uint32, e error) {
-	if helpers.BitIsSet(&(*fr)[0], pgr.IsInternal) {
+	if !helpers.BitIsSet(&(*fr)[0], pgr.IsInternal) {
 		return 0, BTreeError{Message: "provided node is not an internal node."}
 	}
 
