@@ -385,7 +385,7 @@ func (j *bmJob) runJob(sh *shard) {
 				return
 			}
 
-			// acquire lock on frame before reading
+			// acquire X-latch on frame before reading
 			err = en.entry.Acquire(false)
 			if err != nil {
 				j.errChan <- err

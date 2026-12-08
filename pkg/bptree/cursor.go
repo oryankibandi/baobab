@@ -44,17 +44,19 @@ func (c *Cursor) Next() (ri RangeScanItem, e error) {
 	if err != nil {
 		return RangeScanItem{}, err
 	}
+
 	currNode.Acquire(true)
+	defer currNode.Release(true)
 
 	nodeBuff, _, err := currNode.RawBufferSlice()
 	if err != nil {
-		currNode.Release(true)
+		currNode.Unreference()
 		return RangeScanItem{}, err
 	}
 
 	itemCount := binary.LittleEndian.Uint32((*nodeBuff)[17:21])
 	if c.Index >= itemCount {
-		currNode.Release(true)
+		currNode.Unreference()
 		return RangeScanItem{}, BTreeError{Message: fmt.Sprintf("Invalid index. Index %d is greater than node's item count of: %d", c.Index, itemCount)}
 	}
 
@@ -70,6 +72,7 @@ func (c *Cursor) Next() (ri RangeScanItem, e error) {
 
 	// check if current key has crossed upper bound(if upper bound is not nil), do not update cursor
 	if c.UpperBound.Key != nil && bytes.Compare(c.UpperBound.Key, item.Key) == -1 {
+		currNode.Unreference()
 		return RangeScanItem{}, nil
 	}
 
@@ -82,13 +85,15 @@ func (c *Cursor) Next() (ri RangeScanItem, e error) {
 		} else {
 			nextNode, _, err := c.tree.buffermanager.Get(nextNodePid)
 			if err != nil {
+				currNode.Unreference()
 				return RangeScanItem{}, err
 			}
 
 			nextNode.Acquire(true)
+			defer nextNode.Release(true)
 			nextNodeBuff, _, err := currNode.RawBufferSlice()
 			if err != nil {
-				nextNode.Release(true)
+				currNode.Unreference()
 				nextNode.Unreference()
 				return RangeScanItem{}, err
 			}
@@ -101,7 +106,6 @@ func (c *Cursor) Next() (ri RangeScanItem, e error) {
 			c.Index = 0
 			item.HasNext = true
 
-			currNode.Release(true)
 			currNode.Unreference()
 		}
 	} else {
@@ -110,6 +114,7 @@ func (c *Cursor) Next() (ri RangeScanItem, e error) {
 		item.HasNext = true
 	}
 
+	currNode.Unreference()
 	return item, nil
 }
 
@@ -125,17 +130,17 @@ func (c *Cursor) Prev() (ri RangeScanItem, e error) {
 	if err != nil {
 		return RangeScanItem{}, err
 	}
+
 	currNode.Acquire(true)
+	defer currNode.Release(true)
 
 	nodeBuff, _, err := currNode.RawBufferSlice()
 	if err != nil {
-		currNode.Release(true)
 		return RangeScanItem{}, err
 	}
 
 	itemCount := binary.LittleEndian.Uint32((*nodeBuff)[17:21])
 	if c.Index >= itemCount {
-		currNode.Release(true)
 		return RangeScanItem{}, BTreeError{Message: fmt.Sprintf("Invalid index. Index %d is greater than node's item count of: %d", c.Index, itemCount)}
 	}
 
@@ -167,6 +172,7 @@ func (c *Cursor) Prev() (ri RangeScanItem, e error) {
 			}
 
 			prevNode.Acquire(true)
+			defer prevNode.Release(true)
 			prevNodeBuff, _, err := prevNode.RawBufferSlice()
 			if err != nil {
 				prevNode.Release(true)
@@ -183,7 +189,6 @@ func (c *Cursor) Prev() (ri RangeScanItem, e error) {
 			c.Index = itemC - 1
 			item.HasPrev = true
 
-			currNode.Release(true)
 			currNode.Unreference()
 		}
 	} else {
@@ -191,6 +196,8 @@ func (c *Cursor) Prev() (ri RangeScanItem, e error) {
 		c.Index -= 1
 		item.HasPrev = true
 	}
+
+	currNode.Unreference()
 
 	return item, nil
 }
@@ -252,7 +259,7 @@ func (c *Cursor) Seek(key []byte) (found bool, e error) {
 // SeekStart moves the cursor to the start of the range.
 // When used with cursors with infinite lower bound, cursor seeks to start of
 // the index, else seeks to lower bound.
-// returns true/false depending on whether the key range was found
+// returns true if the key range was found else false
 // and error if any.
 func (c *Cursor) SeekStart() (found bool, e error) {
 	var rnge []byte
@@ -364,6 +371,8 @@ func (c *Cursor) Close() {
 		panic(fmt.Sprintf("Node %d held by cursor does not exists.", c.NodePid))
 	}
 
+	// every Get() references a frame, s unreference the frame twice.
+	currNode.Unreference()
 	currNode.Unreference()
 	// invalidate the cursor
 	c.NodePid = 0

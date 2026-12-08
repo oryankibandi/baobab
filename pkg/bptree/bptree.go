@@ -1336,11 +1336,6 @@ func (bp *BpTree) Insert(key []byte, val []byte) error {
 			return err
 		}
 
-		// FIX: Remove debug code below
-		if binary.LittleEndian.Uint32((*currNodeBuff)[29:33]) == 51 {
-			panic("CURR NODE LOW OFF IS 51 AFTER ADDING A KEY/VAL")
-		}
-
 		if !possibleOverflow {
 			currNode.Release(false)
 			currNode.Unreference()
@@ -1352,7 +1347,6 @@ func (bp *BpTree) Insert(key []byte, val []byte) error {
 		var i uint32 = 0
 		h := bp.height
 		for possibleOverflow && i < h {
-
 			newSepKey, newFramePid, err := bp.split(currNodeBuff)
 			if err != nil {
 				bp.lgger.Write(PKG_NAME, "Insert", logger.LevelError, err.Error(), nil)
@@ -1363,11 +1357,6 @@ func (bp *BpTree) Insert(key []byte, val []byte) error {
 				currNode.Release(false)
 				currNode.Unreference()
 				return err
-			}
-
-			// FIX: Remove debug code
-			if binary.LittleEndian.Uint32((*currNodeBuff)[29:33]) == 51 {
-				panic("CURR NODE LOW OFF IS 51 AFTER ADDING A KEY/VAL")
 			}
 
 			// add seperatorkey to parent keys and newFramePid to ptrs
@@ -2035,6 +2024,8 @@ func (bp *BpTree) rangeGet(key []byte) (r []byte, e error) {
 
 	currNodeBuff, _, err = currNode.RawBufferSlice()
 	if err != nil {
+		currNode.Release(true)
+		currNode.Unreference()
 		return nil, err
 	}
 
@@ -2190,6 +2181,7 @@ func (bp *BpTree) rangeGetFirst() (r []byte, e error) {
 
 	itemCount := binary.LittleEndian.Uint32((*currNodeBuff)[17:21])
 	if itemCount == 0 {
+		currNode.Release(true)
 		currNode.Unreference()
 		return nil, BTreeError{Message: "Curr node has no items."}
 	}

@@ -6663,7 +6663,7 @@ func TestSeekStartInfinite(t *testing.T) {
 
 // TestForwardScanWholeIndex tests a whole index forward scan
 func TestForwardScanFullIndex(t *testing.T) {
-	testKeysCount := 5000
+	testKeysCount := 30000
 	tests, err := generateSortedKV(testKeysCount)
 	if err != nil {
 		panic(err.Error())
@@ -6724,8 +6724,7 @@ func TestForwardScanFullIndex(t *testing.T) {
 	})
 
 	// add keys
-	for i, test := range tests {
-		fmt.Printf("%d. Key: %s, Val: %s\n", i, test.key, test.val)
+	for _, test := range tests {
 		err := bp.Insert(test.key, test.val)
 		if err != nil {
 			t.Fatalf("Error while inserting key \"%s\": %v", test.key, err.Error())
@@ -6793,7 +6792,6 @@ func TestForwardScanFullIndex(t *testing.T) {
 			t.Fatalf("Expected no error, got %s", err.Error())
 		}
 
-		fmt.Printf("%d. key -> %s\n", iterations, retrievedKey.Key)
 		if retrievedKey.Key != nil {
 			if reachedUpperBound {
 				t.Fatalf("Upper bound already reached. Expected retrieved key to be nil, instead got %s", retrievedKey.Key)
@@ -6835,7 +6833,7 @@ func TestForwardScanFullIndex(t *testing.T) {
 
 // TestForwardScanFullIndex tests a whole index forward scan
 func TestBackwardScanFullIndex(t *testing.T) {
-	testKeysCount := 5000
+	testKeysCount := 30000
 	tests, err := generateSortedKV(testKeysCount)
 	if err != nil {
 		panic(err.Error())
