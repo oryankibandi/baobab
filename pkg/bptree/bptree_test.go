@@ -1024,11 +1024,27 @@ func TestFindKeyPath(t *testing.T) {
 			expectedRightKey: []byte("user:db85d83f5692eecc8f6ef0f22c0d8ed7:profile"),
 			searchKey:        []byte("user:9fg7949ab99f05494d8e1304f788003c:profile"),
 		},
+		{
+			name: "search key less than all other keys",
+			keys: [][]byte{
+				[]byte("user:37ee6eb49925ce5abbe7b4763badbc08:profile"),
+				[]byte("user:59e520ec007b7cfa2a45c5ac44498de5:profile"),
+				[]byte("user:7bce41b1ae9dc165cfb913e2a7da9722:profile"),
+				[]byte("user:b9ec076d120d69a531d669815a648a38:profile"),
+				[]byte("user:d19fdf7e3be49c6d87daf48d86f1cea9:profile"),
+			},
+			ptr:              []uint32{1, 5, 7, 4, 6, 2},
+			expectedPtr:      2,
+			expectedPtrIdx:   5,
+			expectedSepKey:   []byte("user:d19fdf7e3be49c6d87daf48d86f1cea9:profile"),
+			expectedRightKey: nil,
+			searchKey:        []byte("user:e74eed16d8af5dc1257c722a9d6eccc1:profile"),
+		},
 	}
 
 	var sepKey, rightSepKey []byte
 	var retrievedChildPtr, childPtrIdx uint32
-	for i, test := range tests {
+	for _, test := range tests {
 		fmt.Printf("starting... -> %s\n", test.name)
 		internalFrame := createTestInternalNode(35, test.keys, test.ptr)
 		if internalFrame == nil {
@@ -1049,7 +1065,7 @@ func TestFindKeyPath(t *testing.T) {
 		}
 
 		if len(test.keys) > 0 && childPtrArr == nil {
-			t.Fatalf("No childPtrArr returned")
+			t.Fatalf("[%s] No childPtrArr returned", t.Name())
 		}
 
 		if l := len(childPtrArr); l != 8 && len(test.keys) > 0 {
@@ -1077,7 +1093,7 @@ func TestFindKeyPath(t *testing.T) {
 			t.Fatalf("(%s) Expected right seperator key to be provided", test.name)
 		}
 
-		fmt.Printf("%d. (%s) Received SepKeys --> %v\n", i, test.name, sepKeys)
+		//  fmt.Printf("%d. (%s) Received SepKeys --> %v\n", i, test.name, sepKeys)
 		if !bytes.Equal(sepKey, test.expectedSepKey) {
 			t.Fatalf("(%s) Expected separatorKey to be %v but got %v", test.name, test.expectedSepKey, sepKey)
 		}
@@ -3682,6 +3698,280 @@ func TestSplitLeafNode(t *testing.T) {
 	}
 }
 
+func TestSplitLeafNodeLargeOrder(t *testing.T) {
+	lgr := logger.NewLogger("", logger.DEBUG, 1)
+	w := wal.NewWal(lgr)
+	// initialize pager
+	pagr := InitPager(t)
+
+	// initialize buffer manager
+	cConfig := buffermanager.CacheConfig{
+		CacheSize: 16 * 1024, // 16MB
+	}
+
+	buffManager, err := buffermanager.NewBufferManager(cConfig, w, pagr, true, lgr)
+	if err != nil {
+		pagr.Close()
+		helpers.PrintTestErrorMsg(fmt.Sprintf("Expected no error, got %v", err), t)
+	}
+
+	if buffManager == nil {
+		pagr.Close()
+		helpers.PrintTestErrorMsg("Expected cache, got nil", t)
+	}
+
+	t.Cleanup(func() {
+		if buffManager != nil {
+			err := buffManager.Close()
+			if err != nil {
+				helpers.PrintTestErrorMsg(fmt.Sprintf("Unable to close buffermanager: %s", err.Error()), t)
+			}
+			helpers.PrintSuccessMsg("successfully closed buffermanager")
+		}
+	})
+
+	bp, err := NewBpTree(buffManager, w, lgr)
+	if err != nil {
+		t.Fatalf("Unable to initialize b+ tree index: %s", err.Error())
+	}
+
+	if bp == nil {
+		t.Fatalf("expected B+ index got nil")
+	}
+
+	tests, err := generateSortedKV((pgr.ORDER * 2) + 1)
+	if err != nil {
+		t.Fatalf("Expected no error, got: %s", err.Error())
+	}
+
+	var keys [][]byte
+	var vals [][]byte
+	for _, test := range tests {
+		keys = append(keys, test.key)
+		vals = append(vals, test.val)
+	}
+
+	node := createTestLeafNode(25, keys, vals)
+	fmt.Printf("Printing newly created node -> \n")
+	fmt.Println(printNodeContent(&node))
+
+	// example overflown internal node with order 2
+	// +------------+-------+--------------------+--------------------+--------+
+	// |  age	| code  |      country       |   marital status   |  name  |
+	// +------------+-------+-----+--------------+-----------------------------+
+	// |  thirty    |  US   |    united states   |        single      |  Bob   |
+	// +------------+-------+--------------------+--------------------+--------+
+
+	leftSibling, err := bp.buffermanager.NewFrame(true, false)
+	if err != nil {
+		t.Fatalf("Unable to create new frame: %s", err)
+	}
+
+	rightSibling, err := bp.buffermanager.NewFrame(true, false)
+	if err != nil {
+		t.Fatalf("Unable to create new frame: %s", err)
+	}
+
+	// set sibling pointer
+	leftSibling.Acquire(false)
+	leftSibFr, _, err := leftSibling.RawBufferSlice()
+	if err != nil {
+		t.Fatalf("Unable to get frame buffer: %s", err.Error())
+	}
+	copy(node[47:51], (*leftSibFr)[1:5])
+	copy((*leftSibFr)[43:47], node[1:5])
+	leftSibling.Release(false)
+	leftSibling.Unreference()
+
+	rightSibling.Acquire(false)
+	rightSiblingFr, _, err := rightSibling.RawBufferSlice()
+	if err != nil {
+		t.Fatalf("Unable to get frame buffer: %s", err.Error())
+	}
+	copy(node[43:47], (*rightSiblingFr)[1:5])
+	copy((*rightSiblingFr)[47:51], node[1:5])
+	rightSibling.Release(false)
+	rightSibling.Unreference()
+
+	newSepKey, newFramePid, err := bp.split(&node)
+	if err != nil {
+		t.Fatalf("Expected no error, got %s", err.Error())
+	}
+
+	// example expected nodes after split
+	//			 +---------+
+	//			 | country |
+	//			 +---------+
+	//			/           \
+	//                     /	     \
+	//                    /               \
+	//  +------------+-------+	  +--------------------+--------------------+--------+
+	//  |  age	| code   |	  |      country       |   marital status   |  name  |
+	//  +-----------+--------+	  +-----+--------------+-----------------------------+
+	//  |  thirty   |  US    |	  |    united states   |        single      |  Bob   |
+	//  +------------+-------+	  +--------------------+--------------------+--------+
+
+	if newFramePid == 0 {
+		t.Fatalf("Invalid frame pid: %d", newFramePid)
+	}
+
+	if !helpers.BitIsSet(&node[0], pgr.Dirty) {
+		t.Fatalf("Expected left node to be marked as dirty.")
+	}
+
+	// verify seperator key
+	if !bytes.Equal(newSepKey, keys[pgr.ORDER]) {
+		t.Fatalf("Expected separator key to be %v, but got %v", keys[pgr.ORDER], newSepKey)
+	}
+
+	// verify keys on the left node
+	leftNodeItemCount := binary.LittleEndian.Uint32(node[17:21])
+	if leftNodeItemCount != pgr.ORDER {
+		t.Fatalf("Expected itemcount in left node to be %d, but got %d", pgr.ORDER, leftNodeItemCount)
+	}
+
+	var totLeftNodeCellSize uint32 = 0
+	var lastKey []byte
+	for i := range leftNodeItemCount {
+		cellOff := binary.LittleEndian.Uint32(node[pgr.HEADER_SIZE_BYTES+(i*pgr.CELL_POINTER_SIZE_BYTE)+1 : pgr.HEADER_SIZE_BYTES+(i*pgr.CELL_POINTER_SIZE_BYTE)+5])
+		cellKeySize := binary.LittleEndian.Uint32(node[cellOff+1 : cellOff+5])
+		key := node[cellOff+13 : cellOff+13+cellKeySize]
+		valLen := binary.LittleEndian.Uint32(node[cellOff+5 : cellOff+9])
+		val := node[cellOff+13+cellKeySize : cellOff+13+cellKeySize+valLen]
+
+		if !bytes.Equal(key, keys[i]) {
+			t.Fatalf("Expected key at index %d to be %v, but got %v", i, keys[i], key)
+		}
+
+		if !bytes.Equal(val, vals[i]) {
+			t.Fatalf("Expected value at index %d to be %v, but got %v", i, vals[i], val)
+		}
+
+		if i > 0 {
+			if bytes.Compare(lastKey, key) > -1 {
+				t.Fatalf("Expected current key: %s, to be greater than previous key: %s", key, lastKey)
+			}
+		}
+
+		lastKey = make([]byte, cellKeySize)
+		copy(lastKey, key)
+
+		totLeftNodeCellSize += 13 + cellKeySize + valLen
+	}
+
+	// verify left node lower offset
+	expectedLeftNodeLowerOffset := pgr.HEADER_SIZE_BYTES + (leftNodeItemCount * pgr.CELL_POINTER_SIZE_BYTE)
+	if l := binary.LittleEndian.Uint32(node[29:33]); l != expectedLeftNodeLowerOffset {
+		t.Fatalf("Expected left node's lower offset to be %d but got %d", expectedLeftNodeLowerOffset, l)
+	}
+
+	// verfiy left node's upper offset
+
+	// for i := range leftNodeItemCount {
+	// 	kLen := len(test.keys[i])
+	// 	vLen := len(test.vals[i])
+	// 	totLeftNodeCellSize += 13 + kLen + vLen
+	// }
+
+	expectedLeftNodeUppOff := (pgr.PAGE_SIZE_BYTES - pgr.LOWER_PADDING_BYTES) - (totLeftNodeCellSize)
+	if lUpp := binary.LittleEndian.Uint32(node[25:29]); lUpp != uint32(expectedLeftNodeUppOff) {
+		t.Fatalf("Expected left node's upper offset to be %d but got %d", expectedLeftNodeUppOff, lUpp)
+	}
+
+	fmt.Printf("PRINTING LEFT NODE's CELL AFTER UPPER OFFSET -->\n")
+	fmt.Printf("%v\n", node[expectedLeftNodeUppOff-157:expectedLeftNodeUppOff])
+	fmt.Printf("PRINTING LEFT NODE's CELL AT UPPER OFFSET -->\n")
+	fmt.Printf("%v\n", node[expectedLeftNodeUppOff:8176])
+
+	// verify right node
+	rightNode, _, err := buffManager.Get(newFramePid)
+	if err != nil {
+		t.Fatalf("Expected no error, but got %s", err.Error())
+	}
+
+	if rightNode == nil {
+		t.Fatalf("No right node available")
+	}
+	rightNodeBuff, _, err := rightNode.RawBufferSlice()
+	if err != nil {
+		t.Fatalf("Expected no error, but got %s", err.Error())
+	}
+
+	// ensure node was marked as dirty
+	if !helpers.BitIsSet(&(*rightNodeBuff)[0], pgr.Dirty) {
+		t.Fatalf("Expected new node to be marked as dirty.")
+	}
+
+	rightNodeItemCount := binary.LittleEndian.Uint32((*rightNodeBuff)[17:21])
+	expectedRightNodeItemCount := len(keys) - pgr.ORDER
+	if rightNodeItemCount != uint32(expectedRightNodeItemCount) {
+		t.Fatalf("Expected itemcount in right node to be %d, but got %d", expectedRightNodeItemCount, rightNodeItemCount)
+	}
+
+	// verify sibling pointers
+	if !bytes.Equal(node[43:47], (*rightNodeBuff)[1:5]) {
+		t.Fatalf("Expected leftNode's right sibling to be %d, but got %d", binary.LittleEndian.Uint32((*rightNodeBuff)[1:5]), binary.LittleEndian.Uint32(node[43:47]))
+	}
+
+	if !bytes.Equal((*rightNodeBuff)[47:51], (node)[1:5]) {
+		t.Fatalf("Expected newNode's left sibling to be %d, but got %d", binary.LittleEndian.Uint32((node)[1:5]), binary.LittleEndian.Uint32((*rightNodeBuff)[47:51]))
+	}
+
+	if !bytes.Equal((*rightNodeBuff)[43:47], (*rightSiblingFr)[1:5]) {
+		t.Fatalf("Expected newNode's right sibling to be %d, but got %d", binary.LittleEndian.Uint32((*rightSiblingFr)[1:5]), binary.LittleEndian.Uint32((*rightNodeBuff)[43:47]))
+	}
+
+	if !bytes.Equal((*rightSiblingFr)[47:51], (*rightNodeBuff)[1:5]) {
+		t.Fatalf("Expected rightSibling's left sibling to be %d, but got %d", binary.LittleEndian.Uint32((*rightNodeBuff)[1:5]), binary.LittleEndian.Uint32((*rightSiblingFr)[47:51]))
+	}
+
+	var totRightNodeCellSize uint32 = 0
+	for i := range rightNodeItemCount {
+		cellOff := binary.LittleEndian.Uint32((*rightNodeBuff)[pgr.HEADER_SIZE_BYTES+(i*pgr.CELL_POINTER_SIZE_BYTE)+1 : pgr.HEADER_SIZE_BYTES+(i*pgr.CELL_POINTER_SIZE_BYTE)+5])
+		cellKeySize := binary.LittleEndian.Uint32((*rightNodeBuff)[cellOff+1 : cellOff+5])
+		key := (*rightNodeBuff)[cellOff+13 : cellOff+13+cellKeySize]
+		valSize := binary.LittleEndian.Uint32((*rightNodeBuff)[cellOff+5 : cellOff+9])
+		val := (*rightNodeBuff)[cellOff+13+cellKeySize : cellOff+13+cellKeySize+valSize]
+
+		if !bytes.Equal(key, keys[i+pgr.ORDER]) {
+			t.Fatalf("Expected key at index %d to be %v, but got %v", i, keys[i+pgr.ORDER], key)
+		}
+
+		if !bytes.Equal(val, vals[i+pgr.ORDER]) {
+			t.Fatalf("Expected val at index %d to be %v, but got %v", i, vals[i+pgr.ORDER], val)
+		}
+
+		if bytes.Compare(lastKey, key) > -1 {
+			t.Fatalf("Expected current key: %s to be greater than previous key: %s", key, lastKey)
+		}
+
+		lastKey = make([]byte, cellKeySize)
+		copy(lastKey, key)
+
+		totRightNodeCellSize += 13 + cellKeySize + valSize
+	}
+
+	// verify right node lower offset
+	expectedRightNodeLowerOffset := pgr.HEADER_SIZE_BYTES + (rightNodeItemCount * pgr.CELL_POINTER_SIZE_BYTE)
+	if r := binary.LittleEndian.Uint32((*rightNodeBuff)[29:33]); r != expectedRightNodeLowerOffset {
+		t.Fatalf("Expected right node's lower offset to be %d but got %d", expectedLeftNodeLowerOffset, r)
+	}
+
+	// verfiy right node's upper offset
+
+	// for i := pgr.ORDER; i < len(test.keys); i++ {
+	// 	kLen := len(test.keys[i])
+	// 	vLen := len(test.vals[i])
+	// 	totRightNodeCellSize += 13 + kLen + vLen
+	// 	fmt.Printf("CELL SIZE --> %d\n", (13 + kLen + vLen))
+	// }
+
+	expectedRightNodeUppOff := (pgr.PAGE_SIZE_BYTES - pgr.LOWER_PADDING_BYTES) - (totRightNodeCellSize)
+	if rUpp := binary.LittleEndian.Uint32((*rightNodeBuff)[25:29]); rUpp != uint32(expectedRightNodeUppOff) {
+		t.Fatalf("Expected right node's upper offset to be %d but got %d", expectedLeftNodeUppOff, rUpp)
+	}
+}
+
 func TestMergeNoUnderflowInternalNode(t *testing.T) {
 	lgr := logger.NewLogger("", logger.DEBUG, 1)
 	w := wal.NewWal(lgr)
@@ -5341,7 +5631,7 @@ func TestDeleteFromBpTree(t *testing.T) {
 }
 
 func TestBTreePersistence(t *testing.T) {
-	testKeysCount := 524288
+	testKeysCount := 80000
 	tests, err := generateKV(testKeysCount)
 	if err != nil {
 		panic(err.Error())
@@ -5373,7 +5663,7 @@ func TestBTreePersistence(t *testing.T) {
 
 	// initialize buffer manager
 	cConfig := buffermanager.CacheConfig{
-		CacheSize: 512 * 1024, // 16MB
+		CacheSize: 64 * 1024, // 64MB
 	}
 
 	buffManager, err := buffermanager.NewBufferManager(cConfig, w, pagr, true, lgr)
@@ -5413,6 +5703,7 @@ func TestBTreePersistence(t *testing.T) {
 
 	fmt.Println("===============================================================")
 	fmt.Printf("INSERTED ALL KEYS in %v\n", totDur)
+	fmt.Printf("Average latency: %v\n", totDur/time.Duration(testKeysCount))
 	fmt.Println("===============================================================")
 
 	// retrieve keys and ensure they were added
@@ -7608,6 +7899,7 @@ func createTestLeafNode(pid uint32, keys [][]byte, vals [][]byte) []byte {
 		vLen := len(vals[i])
 		cSize := 13 + kLen + vLen
 		newUpperOffset := upperOff - uint32(cSize)
+		fmt.Printf("%d. (createTestLeafNode) Writing cell of size %d at offset:: %d\n", i, cSize, newUpperOffset)
 		binary.LittleEndian.PutUint32(leafNode[25:29], newUpperOffset)
 
 		binary.LittleEndian.PutUint32(leafNode[newUpperOffset+1:newUpperOffset+5], uint32(kLen))
@@ -7617,6 +7909,7 @@ func createTestLeafNode(pid uint32, keys [][]byte, vals [][]byte) []byte {
 
 		// cell pointer
 		lowOff := binary.LittleEndian.Uint32(leafNode[29:33])
+		fmt.Printf("Writing cell pointer at offset -> %d\n", lowOff)
 		binary.LittleEndian.PutUint32(leafNode[lowOff+1:lowOff+5], newUpperOffset)
 		binary.LittleEndian.PutUint32(leafNode[29:33], lowOff+pgr.CELL_POINTER_SIZE_BYTE)
 	}

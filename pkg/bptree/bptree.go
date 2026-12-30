@@ -162,9 +162,12 @@ func (bp *BpTree) split(fr *[]byte) (sepKey []byte, newFramePid uint32, e error)
 	var newFrCellOffset uint32 = pgr.PAGE_SIZE_BYTES - pgr.LOWER_PADDING_BYTES
 	var leftNodeUpperOffset uint32
 	for i := uint32(pgr.ORDER); i < itemCount; i++ {
-		cellOff = binary.LittleEndian.Uint32((*fr)[pgr.HEADER_SIZE_BYTES+(i*pgr.CELL_POINTER_SIZE_BYTE)+1 : pgr.HEADER_SIZE_BYTES+(i*pgr.CELL_POINTER_SIZE_BYTE)+pgr.CELL_POINTER_SIZE_BYTE+5])
+		cellOff = binary.LittleEndian.Uint32((*fr)[pgr.HEADER_SIZE_BYTES+(i*pgr.CELL_POINTER_SIZE_BYTE)+1 : pgr.HEADER_SIZE_BYTES+(i*pgr.CELL_POINTER_SIZE_BYTE)+pgr.CELL_POINTER_SIZE_BYTE])
 
 		// read cell sizes
+		fmt.Printf("%d. CellOffset -> %d\n", i, cellOff)
+		// fmt.Printf("Printing node content:\n")
+		// fmt.Println(printNodeContent(fr))
 		cellKeySize = binary.LittleEndian.Uint32((*fr)[cellOff+1 : cellOff+5])
 		cellValSize = binary.LittleEndian.Uint32((*fr)[cellOff+5 : cellOff+9])
 		cellSize = 13 + cellKeySize + cellValSize
@@ -201,7 +204,7 @@ func (bp *BpTree) split(fr *[]byte) (sepKey []byte, newFramePid uint32, e error)
 		}
 
 		// add cell pointer to new frame
-		binary.LittleEndian.PutUint32((*newFrBuff)[(pgr.HEADER_SIZE_BYTES+(newFrCellPtrIdx*pgr.CELL_POINTER_SIZE_BYTE))+1:pgr.HEADER_SIZE_BYTES+(newFrCellPtrIdx*pgr.CELL_POINTER_SIZE_BYTE)+pgr.CELL_POINTER_SIZE_BYTE+5], newFrCellOffset)
+		binary.LittleEndian.PutUint32((*newFrBuff)[(pgr.HEADER_SIZE_BYTES+(newFrCellPtrIdx*pgr.CELL_POINTER_SIZE_BYTE))+1:pgr.HEADER_SIZE_BYTES+(newFrCellPtrIdx*pgr.CELL_POINTER_SIZE_BYTE)+pgr.CELL_POINTER_SIZE_BYTE], newFrCellOffset)
 		// set hasChildPtr flag
 		if isInternal {
 			helpers.SetFlag(&(*newFrBuff)[(pgr.HEADER_SIZE_BYTES+(newFrCellPtrIdx*pgr.CELL_POINTER_SIZE_BYTE))], []int{pgr.HasChildPtr})
@@ -1187,7 +1190,6 @@ func (bp *BpTree) Insert(key []byte, val []byte) error {
 			prevNode.Unreference()
 		}
 
-		// itemCount := binary.LittleEndian.Uint32((*currNodeBuff)[17:21])
 		_, ptrArr, err = findKeyPath(currNodeBuff, key)
 		if err != nil {
 			currNode.Release(false)
@@ -2341,12 +2343,13 @@ func findInsertionIdx(fr *[]byte, searchKey []byte, startIdx uint32, endIdx uint
 
 	arrLen := (endIdx - startIdx) + 1
 	midPoint := startIdx + uint32(math.Round(float64(arrLen/2)))
-	maxIter := math.Round(math.Log(float64(itemCount))/math.Log(2)) + 1
+	maxIter := math.Ceil(math.Log2(float64(itemCount))) + 1
+	// fmt.Printf("MAX ITERATIONS: %f\tITEMCOUNT: %d\n", maxIter, itemCount)
 	for range int(maxIter) {
 		// get key at index
 		// fmt.Printf("midpoint -> %d\t", midPoint)
 		cellOff := binary.LittleEndian.Uint32((*fr)[pgr.HEADER_SIZE_BYTES+(midPoint*pgr.CELL_POINTER_SIZE_BYTE)+1 : pgr.HEADER_SIZE_BYTES+(midPoint*pgr.CELL_POINTER_SIZE_BYTE)+5])
-		// fmt.Printf("celloffset -> %d\n", cellOff)
+		fmt.Printf("celloffset -> %d\n", cellOff)
 		keyLen := binary.LittleEndian.Uint32((*fr)[cellOff+1 : cellOff+5])
 		key := (*fr)[cellOff+13 : cellOff+13+keyLen]
 
@@ -2605,7 +2608,7 @@ func findKeyRangeIndex(fr *[]byte, searchKey []byte, startIdx uint32, endIdx uin
 //     to get the child pointer at the first index and its  right neighbour
 //     on index 1 if it exists.
 //   - the child pointer array with the first 4 bytes
-//     containing the index if the child pointer and the next 4 containing the
+//     containing the index of the child pointer and the next 4 containing the
 //     actual uint32 child pointer at which to follow to retrieve the key.
 //   - error if any.
 //
@@ -2613,6 +2616,7 @@ func findKeyRangeIndex(fr *[]byte, searchKey []byte, startIdx uint32, endIdx uin
 // given key.
 // returns sepKey, childPtr pid, or zero if no child found and error if any
 func findKeyPath(fr *[]byte, searchKey []byte) (sepKey [][]byte, child []byte, e error) {
+	// fmt.Printf("search key: %s\n", searchKey)
 	if fr == nil {
 		return nil, nil, BTreeError{Message: "frame not provided"}
 	}
@@ -2623,6 +2627,10 @@ func findKeyPath(fr *[]byte, searchKey []byte) (sepKey [][]byte, child []byte, e
 	}
 
 	itemCount := binary.LittleEndian.Uint32((*fr)[17:21])
+	if itemCount == 0 {
+		return nil, nil, nil
+	}
+
 	var startIdx uint32 = 0
 	var endIdx uint32 = itemCount - 1
 	var rightKey []byte
@@ -2631,10 +2639,10 @@ func findKeyPath(fr *[]byte, searchKey []byte) (sepKey [][]byte, child []byte, e
 	arrLen := itemCount
 	midPoint := startIdx + uint32(math.Round(float64(arrLen/2)))
 
-	// set max iterations
-	maxIter := math.Round(math.Log(float64(itemCount))/math.Log(2)) + 1
+	// set max iterations: ln(itemCount)/ln(2)
+	maxIter := math.Ceil(math.Log2(float64(itemCount))) + 1
 
-	for range int(maxIter) {
+	for range uint32(maxIter) {
 		// get key at index
 		cellOff := binary.LittleEndian.Uint32((*fr)[pgr.HEADER_SIZE_BYTES+(midPoint*pgr.CELL_POINTER_SIZE_BYTE)+1 : pgr.HEADER_SIZE_BYTES+(midPoint*pgr.CELL_POINTER_SIZE_BYTE)+5])
 		keyLen := binary.LittleEndian.Uint32((*fr)[cellOff+1 : cellOff+5])
